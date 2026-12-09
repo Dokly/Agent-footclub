@@ -29,11 +29,12 @@ app.post('/api/footclubs/collect', async (req, res) => {
   try {
     browser = await chromium.launch({
       headless: process.env.NODE_ENV === 'production',
-      args: ['--no-sandbox', '--disable-setuid-sandbox']
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-blink-features=AutomationControlled']
     });
 
     const context = await browser.newContext({
       locale: 'fr-FR',
+      viewport: { width: 1280, height: 800 },
       userAgent:
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
     });
@@ -41,49 +42,71 @@ app.post('/api/footclubs/collect', async (req, res) => {
     const page = await context.newPage();
 
     await page.goto('https://footclubs.fff.fr', {
-      waitUntil: 'networkidle',
+      waitUntil: 'domcontentloaded',
       timeout: 45000
     });
 
-    // Ferme une éventuelle bannière cookies FFF si présente
-    const cookieBtn = page.locator('button:has-text("Accepter"), button:has-text("Tout accepter"), #didomi-notice-agree-button').first();
-    if (await cookieBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
-      await cookieBtn.click().catch(() => {});
+    // Laisse le temps à l'application Angular/SPA FFF de s'initialiser
+    await page.waitForTimeout(3500);
+
+    // Ferme une éventuelle bannière cookies Didomi / FFF
+    for (const frame of page.frames()) {
+      const cookieBtn = frame.locator('#didomi-notice-agree-button, button:has-text("Accepter"), button:has-text("Tout accepter")').first();
+      if (await cookieBtn.isVisible({ timeout: 1000 }).catch(() => false)) {
+        await cookieBtn.click().catch(() => {});
+        await page.waitForTimeout(1000);
+      }
     }
 
-    // Si une page intermédiaire affiche un bouton "Se connecter", clique dessus
-    const loginTrigger = page.locator('a:has-text("Se connecter"), button:has-text("Se connecter"), a:has-text("Connexion")').first();
-    if (await loginTrigger.isVisible({ timeout: 2500 }).catch(() => false)) {
-      await loginTrigger.click().catch(() => {});
-      await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
-    }
-
-    // Détection élargie du champ identifiant et mot de passe MonCompte FFF
-    const userSelector = 'input[name="username"], #username, input[name="login"], input[type="email"], input[type="text"]:visible';
+    // Cherche le formulaire dans la page principale OU dans un iframe MonCompte FFF
+    const userSelector = 'input[name="username"], #username, input[name="login"], input[type="email"], input[type="text"]';
     const passSelector = 'input[name="password"], #password, input[type="password"]';
 
-    try {
-      await page.waitForSelector(userSelector, { state: 'visible', timeout: 20000 });
-      await page.waitForSelector(passSelector, { state: 'visible', timeout: 10000 });
-    } catch (waitErr) {
+    let targetFrame = null;
+
+    const findLoginFrame = async () => {
+      for (const frame of page.frames()) {
+        const uCount = await frame.locator(userSelector).count().catch(() => 0);
+        const pCount = await frame.locator(passSelector).count().catch(() => 0);
+        if (uCount > 0 && pCount > 0) return frame;
+      }
+      return null;
+    };
+
+    targetFrame = await findLoginFrame();
+
+    // Si pas encore visible, clique sur un bouton d'accès / connexion FFF
+    if (!targetFrame) {
+      const trigger = page.locator('a:has-text("connecter"), button:has-text("connecter"), a:has-text("Connexion"), button:has-text("Connexion"), a:has-text("MonCompte"), button:has-text("Accéder")').first();
+      if (await trigger.isVisible({ timeout: 2500 }).catch(() => false)) {
+        await trigger.click().catch(() => {});
+        await page.waitForTimeout(3500);
+        targetFrame = await findLoginFrame();
+      }
+    }
+
+    if (!targetFrame) {
       const pageTitle = await page.title().catch(() => 'Page inconnue');
       const landedUrl = page.url();
+      const bodySnippet = await page.evaluate(() => {
+        return (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+      }).catch(() => '');
       await browser.close();
       return res.status(502).json({
         success: false,
-        error: `Formulaire FFF non détecté sur "${pageTitle}" (${landedUrl}). La FFF bloque peut-être l'IP serveur ou affiche une page intermédiaire.`
+        error: `Page FFF "${pageTitle}" (${landedUrl}) — Contenu détecté : "${bodySnippet || 'page vide / chargement JS'}"`
       });
     }
 
-    await page.locator(userSelector).first().fill(username);
-    await page.locator(passSelector).first().fill(password);
-    await page.locator('button[type="submit"], input[type="submit"], button:has-text("Connexion"), button:has-text("Se connecter")').first().click();
+    await targetFrame.locator(userSelector).first().fill(username);
+    await targetFrame.locator(passSelector).first().fill(password);
+    await targetFrame.locator('button[type="submit"], input[type="submit"], button:has-text("Connexion"), button:has-text("Se connecter"), button:has-text("Valider")').first().click();
 
-    await page.waitForTimeout(4000);
+    await page.waitForTimeout(4500);
     const currentUrl = page.url();
     if (currentUrl.includes('auth') || currentUrl.includes('login')) {
-      const errText = await page
-        .locator('.alert-error, .kc-feedback-text, #input-error')
+      const errText = await targetFrame
+        .locator('.alert-error, .kc-feedback-text, #input-error, .error-message')
         .first()
         .textContent()
         .catch(() => null);
