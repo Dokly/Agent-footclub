@@ -8,10 +8,8 @@ const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
-// Sert directement ton application web sur la même URL que l'Agent
 app.use(express.static(path.join(__dirname)));
 
-// Point de contrôle de santé du serveur
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'Terrains Footclubs Agent' });
 });
