@@ -6,12 +6,40 @@ const { chromium } = require('playwright');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Stockage temporaire en mémoire des synchronisations envoyées par le bouton navigateur
+const syncSessions = new Map();
+
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(__dirname)));
 
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'Terrains Footclubs Agent' });
+});
+
+// Réception directe depuis le bouton favori (Bookmarklet) exécuté dans le navigateur connecté à Footclubs
+app.post('/api/footclubs/push', (req, res) => {
+  const { sessionId, clubName, players, totalFines } = req.body || {};
+  if (!sessionId) {
+    return res.status(400).json({ success: false, error: 'Identifiant de session manquant.' });
+  }
+  syncSessions.set(sessionId, {
+    clubName: clubName || 'Mon Club FFF',
+    players: Array.isArray(players) ? players : [],
+    totalFines: Number(totalFines) || 0,
+    updatedAt: Date.now()
+  });
+  return res.json({ success: true, count: (players || []).length });
+});
+
+// Vérification par l'interface Terrains si le bouton favori a envoyé les données Footclubs
+app.get('/api/footclubs/pull/:sessionId', (req, res) => {
+  const data = syncSessions.get(req.params.sessionId);
+  if (!data) {
+    return res.json({ ready: false });
+  }
+  syncSessions.delete(req.params.sessionId);
+  return res.json({ ready: true, ...data });
 });
 
 app.post('/api/footclubs/collect', async (req, res) => {
