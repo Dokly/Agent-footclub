@@ -8,8 +8,10 @@ const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json());
+// Sert directement ton application web sur la même URL que l'Agent
 app.use(express.static(path.join(__dirname)));
 
+// Point de contrôle de santé du serveur
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', service: 'Terrains Footclubs Agent' });
 });
@@ -41,16 +43,45 @@ app.post('/api/footclubs/collect', async (req, res) => {
     const page = await context.newPage();
 
     await page.goto('https://footclubs.fff.fr', {
-      waitUntil: 'domcontentloaded',
-      timeout: 30000
+      waitUntil: 'networkidle',
+      timeout: 45000
     });
 
-    await page.waitForSelector('input[name="username"], #username', { timeout: 15000 });
-    await page.fill('input[name="username"], #username', username);
-    await page.fill('input[name="password"], #password', password);
-    await page.click('button[type="submit"], input[type="submit"]');
+    // Ferme une éventuelle bannière cookies FFF si présente
+    const cookieBtn = page.locator('button:has-text("Accepter"), button:has-text("Tout accepter"), #didomi-notice-agree-button').first();
+    if (await cookieBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+      await cookieBtn.click().catch(() => {});
+    }
 
-    await page.waitForTimeout(3000);
+    // Si une page intermédiaire affiche un bouton "Se connecter", clique dessus
+    const loginTrigger = page.locator('a:has-text("Se connecter"), button:has-text("Se connecter"), a:has-text("Connexion")').first();
+    if (await loginTrigger.isVisible({ timeout: 2500 }).catch(() => false)) {
+      await loginTrigger.click().catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: 20000 }).catch(() => {});
+    }
+
+    // Détection élargie du champ identifiant et mot de passe MonCompte FFF
+    const userSelector = 'input[name="username"], #username, input[name="login"], input[type="email"], input[type="text"]:visible';
+    const passSelector = 'input[name="password"], #password, input[type="password"]';
+
+    try {
+      await page.waitForSelector(userSelector, { state: 'visible', timeout: 20000 });
+      await page.waitForSelector(passSelector, { state: 'visible', timeout: 10000 });
+    } catch (waitErr) {
+      const pageTitle = await page.title().catch(() => 'Page inconnue');
+      const landedUrl = page.url();
+      await browser.close();
+      return res.status(502).json({
+        success: false,
+        error: `Formulaire FFF non détecté sur "${pageTitle}" (${landedUrl}). La FFF bloque peut-être l'IP serveur ou affiche une page intermédiaire.`
+      });
+    }
+
+    await page.locator(userSelector).first().fill(username);
+    await page.locator(passSelector).first().fill(password);
+    await page.locator('button[type="submit"], input[type="submit"], button:has-text("Connexion"), button:has-text("Se connecter")').first().click();
+
+    await page.waitForTimeout(4000);
     const currentUrl = page.url();
     if (currentUrl.includes('auth') || currentUrl.includes('login')) {
       const errText = await page
